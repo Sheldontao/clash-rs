@@ -147,6 +147,14 @@ pub enum Config {
 }
 
 impl Config {
+    fn file_path(file: String) -> Result<PathBuf> {
+        let path = PathBuf::from(file);
+        match config::safe_paths::SafePaths::current() {
+            Some(root) if root.is_managed() => root.config_file(&path),
+            _ => Ok(path),
+        }
+    }
+
     fn checked(mut config: InternalConfig) -> Result<InternalConfig> {
         #[cfg(feature = "tun")]
         if config.tun.enable {
@@ -163,7 +171,7 @@ impl Config {
             Config::Def(c) => c.try_into(),
             Config::Internal(c) => Ok(c),
             Config::File(file) => {
-                TryInto::<def::Config>::try_into(PathBuf::from(file))?.try_into()
+                TryInto::<def::Config>::try_into(Self::file_path(file)?)?.try_into()
             }
             Config::Str(s) => s.parse::<def::Config>()?.try_into(),
         }?;
@@ -177,7 +185,7 @@ impl Config {
     /// Enable this via the `--strict-config` CLI flag.
     pub fn try_parse_strict(self) -> Result<InternalConfig> {
         let yaml = match self {
-            Config::File(file) => std::fs::read_to_string(file)?,
+            Config::File(file) => std::fs::read_to_string(Self::file_path(file)?)?,
             Config::Str(s) => s,
             // Def/Internal are already structured Rust values — no YAML to
             // check for unknown fields.
@@ -725,6 +733,12 @@ fn tun_outbound_interface(
         Some(interface) => Some(interface.resolve().ok_or_else(|| {
             Error::InvalidConfig(format!("outbound interface {interface} not found"))
         })?),
+        // Follow the Windows default route for each new flow, so that a route
+        // change does not strand the sockets of the TUN.
+        #[cfg(windows)]
+        None if config.tun.auto_detect_interface == Some(true) => {
+            Some(crate::app::net::OutboundInterface::auto_detect())
+        }
         None if config.tun.auto_detect_interface == Some(false) => None,
         None => get_outbound_interface(),
     })
@@ -1239,16 +1253,22 @@ mod tests {
         let selected = |yaml: &str| {
             let config = Config::Str(yaml.into()).try_parse_strict().unwrap();
             super::tun_outbound_interface(&config)
-                .map(|iface| iface.map(|i| i.index))
         };
         let detected = super::get_outbound_interface().map(|i| i.index);
-        assert_eq!(selected("tun: {enable: true}").unwrap(), detected);
         assert_eq!(
-            selected("tun: {enable: true, auto-detect-interface: true}").unwrap(),
+            selected("tun: {enable: true}").unwrap().map(|i| i.index),
             detected
         );
+        let enabled =
+            selected("tun: {enable: true, auto-detect-interface: true}").unwrap();
+        #[cfg(windows)]
+        assert!(enabled.unwrap().follow_default_route);
+        #[cfg(not(windows))]
+        assert_eq!(enabled.map(|i| i.index), detected);
         assert_eq!(
-            selected("tun: {enable: true, auto-detect-interface: false}").unwrap(),
+            selected("tun: {enable: true, auto-detect-interface: false}")
+                .unwrap()
+                .map(|i| i.index),
             None
         );
         assert!(

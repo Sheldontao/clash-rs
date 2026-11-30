@@ -228,7 +228,6 @@ pub fn get_outbound_interface() -> Option<OutboundInterface> {
 
 #[cfg(windows)]
 impl OutboundInterface {
-    #[cfg_attr(not(any(test, feature = "shadowquic")), allow(dead_code))]
     pub(crate) fn auto_detect() -> Self {
         Self {
             follow_default_route: true,

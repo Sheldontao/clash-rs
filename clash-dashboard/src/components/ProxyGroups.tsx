@@ -150,6 +150,17 @@ export function ProxyGroups({ mode }: ProxyGroupsProps) {
     try {
       const { delay } = await getProxyDelay(proxyName, TEST_URL, TEST_TIMEOUT);
       setProxyDelayMap((prev) => ({ ...prev, [proxyName]: delay }));
+      // A member test is newer than any group test that measured it, so drop
+      // the older group override and let this value drive header and chip.
+      setGroupLatencyMap((prev) => {
+        const next: typeof prev = {};
+        let changed = false;
+        for (const [groupName, entry] of Object.entries(prev)) {
+          if (entry.member === proxyName) changed = true;
+          else next[groupName] = entry;
+        }
+        return changed ? next : prev;
+      });
     } catch {
       setProxyDelayMap((prev) => {
         const next = { ...prev };

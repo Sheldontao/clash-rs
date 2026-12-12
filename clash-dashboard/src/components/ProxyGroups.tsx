@@ -33,7 +33,7 @@ export function ProxyGroups({ mode }: ProxyGroupsProps) {
   // see an empty set and fire two identical delay tests.
   const inFlightTests = useRef<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [groupLatencyMap, setGroupLatencyMap] = useState<Record<string, number>>({});
+  const [groupLatencyMap, setGroupLatencyMap] = useState<Record<string, { member?: string; delay: number }>>({});
 
   const { data, isLoading } = useQuery({
     queryKey: ['proxies'],
@@ -122,13 +122,10 @@ export function ProxyGroups({ mode }: ProxyGroupsProps) {
       // result is { [groupName]: latencyMs } — store the group's own latency
       const ms = result[group.name];
       if (ms !== undefined) {
-        setGroupLatencyMap((prev) => ({ ...prev, [group.name]: ms }));
-        // The group test measures the active member; mirror it on that member
-        // so the header and the selected chip show the same value.
-        const activeName = group.now;
-        if (activeName) {
-          setProxyDelayMap((prev) => ({ ...prev, [activeName]: ms }));
-        }
+        // The response names only the group, not the member it measured, so
+        // bind the result to the selection this render saw and display it only
+        // while that member is still selected (see groupOverride below).
+        setGroupLatencyMap((prev) => ({ ...prev, [group.name]: { member: group.now, delay: ms } }));
       }
       await Promise.all([
         queryClient.refetchQueries({ queryKey: ['proxies'] }),
@@ -194,13 +191,18 @@ export function ProxyGroups({ mode }: ProxyGroupsProps) {
         const typeBadge = getGroupTypeBadgeStyle(group.type);
         const groupProxy = proxies[group.name];
         const historyLatency = getLastDelay(groupProxy?.history);
-        // A group with an active member shows that member's latency, so the
-        // header always matches the selected chip; otherwise fall back to the
-        // group's own test result / history.
-        const activeLatency = group.now
-          ? (proxyDelayMap[group.now] ?? getLastDelay(mergedProxies[group.now]?.history))
-          : undefined;
-        const headerLatency = activeLatency ?? groupLatencyMap[group.name] ?? historyLatency;
+        // The group test measured the member selected at that moment; ignore
+        // the result once another member is selected so it can never be shown
+        // beside a member it was not measured on.
+        const groupEntry = groupLatencyMap[group.name];
+        const groupOverride =
+          groupEntry && group.now && groupEntry.member === group.now ? groupEntry.delay : undefined;
+        // With an active member the header mirrors that member's chip and stays
+        // unknown if the member has no measurement; the group's own result is
+        // only a fallback for groups without an active member (e.g. Relay).
+        const headerLatency = group.now
+          ? (groupOverride ?? proxyDelayMap[group.now] ?? getLastDelay(mergedProxies[group.now]?.history))
+          : (groupEntry?.delay ?? historyLatency);
         const headerLatencyColor = getLatencyColor(headerLatency);
 
         return (
@@ -266,9 +268,12 @@ export function ProxyGroups({ mode }: ProxyGroupsProps) {
                       {group.all?.map((proxyName) => {
                         const proxy = mergedProxies[proxyName];
                         const history = proxy?.history ?? [];
-                        const latency = proxyDelayMap[proxyName] ?? getLastDelay(history);
-                        const isTestingProxy = testingProxies.has(proxyName);
                         const isSelected = group.now === proxyName;
+                        // A group test result applies to the selected member it measured.
+                        const memberOverride =
+                          groupEntry && isSelected && groupEntry.member === proxyName ? groupEntry.delay : undefined;
+                        const latency = memberOverride ?? proxyDelayMap[proxyName] ?? getLastDelay(history);
+                        const isTestingProxy = testingProxies.has(proxyName);
                         const down = isProxyDown(proxy);
                         const latencyColor = down ? DOWN_COLOR : getLatencyColor(latency);
                         const inner = (
